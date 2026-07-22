@@ -1,0 +1,162 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+//@version=6
+
+// =====================================================================================
+// Fair Value Gaps (FVG) Detector – erkennt WIRKLICH ALLE FVGs
+// =====================================================================================
+// Klassische 3-Kerzen-Definition (ICT):
+//   Bullische FVG: low[aktuelle Kerze] > high[2 Kerzen zurück]  -> Gap zwischen high[2] und low[0]
+//   Bärische FVG:  high[aktuelle Kerze] < low[2 Kerzen zurück]  -> Gap zwischen low[2] und high[0]
+// Die mittlere Kerze (bar[1]) ist die "Displacement"-Kerze, die den Gap erzeugt.
+// Standardmäßig ist JEDER Mindest-Gap-Filter deaktiviert (0 Ticks), damit lückenlos
+// wirklich jede FVG erfasst wird. Über die Inputs kann optional gefiltert werden.
+// =====================================================================================
+
+indicator("Fair Value Gaps (FVG) – Alle erkannt", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500)
+
+// ───────────────────────────── Inputs ─────────────────────────────
+grp_general = "Allgemein"
+showBullish   = input.bool(true, "Bullische FVGs anzeigen", group = grp_general)
+showBearish   = input.bool(true, "Bärische FVGs anzeigen", group = grp_general)
+minGapTicks   = input.float(0.0, "Mindest-Gap-Größe (in Ticks, 0 = keine Filterung -> ALLE FVGs)", minval = 0.0, group = grp_general)
+extendBoxes   = input.bool(true, "Unmitigierte FVGs bis zur aktuellen Kerze erweitern", group = grp_general)
+maxHistory    = input.int(500, "Max. gespeicherte FVGs (Performance-Limit)", minval = 50, maxval = 2000, group = grp_general)
+
+grp_mitigation = "Mitigation"
+mitigationMethod = input.string("Wick", "Mitigations-Methode", options = ["Wick", "Close"], group = grp_mitigation)
+mitigationAction = input.string("Ausgrauen", "Verhalten bei mitigierten FVGs", options = ["Ausgrauen", "Löschen", "Beibehalten"], group = grp_mitigation)
+showMidline       = input.bool(true, "50%-Equilibrium-Linie der FVG anzeigen", group = grp_mitigation)
+
+grp_style = "Darstellung"
+bullBg     = input.color(color.new(color.teal, 80), "Bullische FVG – Füllung", group = grp_style)
+bearBg     = input.color(color.new(color.red, 80), "Bärische FVG – Füllung", group = grp_style)
+bullBorder = input.color(color.new(color.teal, 40), "Bullische FVG – Rahmen", group = grp_style)
+bearBorder = input.color(color.new(color.red, 40), "Bärische FVG – Rahmen", group = grp_style)
+mitigatedBg = input.color(color.new(color.gray, 90), "Farbe für mitigierte FVGs", group = grp_style)
+showLabels  = input.bool(false, "Gap-Größe (Ticks) als Label anzeigen", group = grp_style)
+labelSizeIn = input.string("Klein", "Label-Größe", options = ["Winzig", "Klein", "Normal"], group = grp_style)
+showStats   = input.bool(true, "Statistik-Tabelle anzeigen", group = grp_style)
+
+grp_alerts = "Alerts"
+alertOnNew        = input.bool(true, "Alert bei neuer FVG", group = grp_alerts)
+alertOnMitigation = input.bool(true, "Alert bei Mitigation", group = grp_alerts)
+
+// ───────────────────────────── Typen ─────────────────────────────
+type FVG
+    box   b
+    line  mid
+    float top
+    float bottom
+    bool  isBull
+    bool  mitigated = false
+
+var FVG[] fvgList = array.new<FVG>()
+var int   bullCount = 0
+var int   bearCount = 0
+var int   bullMitigated = 0
+var int   bearMitigated = 0
+
+labelSize() =>
+    switch labelSizeIn
+        "Winzig" => size.tiny
+        "Normal" => size.normal
+        => size.small
+
+// ───────────────────────────── Erkennung ─────────────────────────────
+// Gap wird bestätigt, sobald Kerze 0 (aktuell) fertig gebildet ist -> klassisches,
+// nicht künstlich verzögertes FVG-Verhalten (Standard bei ICT-Indikatoren).
+// Wichtig: Es wird bewusst NUR high/low verglichen, nie open/close oder Kerzenfarbe.
+// Dadurch werden auch FVGs bei gemischten Kerzenfolgen erkannt (z.B. rot-grün-rot),
+// solange die reine Preis-Lücke zwischen bar[2] und bar[0] besteht.
+bullGap = low > high[2]
+bearGap = high < low[2]
+
+bullSizeTicks = (low - high[2]) / syminfo.mintick
+bearSizeTicks = (low[2] - high) / syminfo.mintick
+
+bullPasses = bullGap and (minGapTicks == 0 or bullSizeTicks >= minGapTicks)
+bearPasses = bearGap and (minGapTicks == 0 or bearSizeTicks >= minGapTicks)
+
+if showBullish and bullPasses
+    top    = low
+    bottom = high[2]
+    b   = box.new(left = bar_index[2], top = top, bottom = bottom, right = bar_index, border_color = bullBorder, bgcolor = bullBg, extend = extend.none)
+    mid = showMidline ? line.new(bar_index[2], (top + bottom) / 2, bar_index, (top + bottom) / 2, color = color.new(bullBorder, 20), style = line.style_dotted) : na
+    array.push(fvgList, FVG.new(b, mid, top, bottom, true))
+    bullCount += 1
+    if showLabels
+        label.new(bar_index[1], (top + bottom) / 2, str.tostring(math.round(bullSizeTicks)) + " ticks", style = label.style_none, textcolor = color.new(bullBorder, 0), size = labelSize())
+    if alertOnNew
+        alert("Neue BULLISCHE FVG erkannt: " + syminfo.ticker + " " + timeframe.period, alert.freq_once_per_bar_close)
+
+if showBearish and bearPasses
+    top    = low[2]
+    bottom = high
+    b   = box.new(left = bar_index[2], top = top, bottom = bottom, right = bar_index, border_color = bearBorder, bgcolor = bearBg, extend = extend.none)
+    mid = showMidline ? line.new(bar_index[2], (top + bottom) / 2, bar_index, (top + bottom) / 2, color = color.new(bearBorder, 20), style = line.style_dotted) : na
+    array.push(fvgList, FVG.new(b, mid, top, bottom, false))
+    bearCount += 1
+    if showLabels
+        label.new(bar_index[1], (top + bottom) / 2, str.tostring(math.round(bearSizeTicks)) + " ticks", style = label.style_none, textcolor = color.new(bearBorder, 0), size = labelSize())
+    if alertOnNew
+        alert("Neue BÄRISCHE FVG erkannt: " + syminfo.ticker + " " + timeframe.period, alert.freq_once_per_bar_close)
+
+// ───────────────────────────── Verwaltung / Mitigation ─────────────────────────────
+checkHigh = mitigationMethod == "Wick" ? high : close
+checkLow  = mitigationMethod == "Wick" ? low  : close
+
+if array.size(fvgList) > 0
+    for i = array.size(fvgList) - 1 to 0
+        fvg = array.get(fvgList, i)
+        if not fvg.mitigated
+            if extendBoxes
+                box.set_right(fvg.b, bar_index)
+                if not na(fvg.mid)
+                    line.set_x2(fvg.mid, bar_index)
+
+            justMitigated = fvg.isBull ? checkLow <= fvg.bottom : checkHigh >= fvg.top
+            if justMitigated
+                fvg.mitigated := true
+                box.set_right(fvg.b, bar_index)
+                if not na(fvg.mid)
+                    line.set_x2(fvg.mid, bar_index)
+
+                if fvg.isBull
+                    bullMitigated += 1
+                else
+                    bearMitigated += 1
+
+                if mitigationAction == "Löschen"
+                    box.delete(fvg.b)
+                    if not na(fvg.mid)
+                        line.delete(fvg.mid)
+                    array.remove(fvgList, i)
+                else if mitigationAction == "Ausgrauen"
+                    box.set_bgcolor(fvg.b, mitigatedBg)
+                    box.set_border_color(fvg.b, color.new(color.gray, 60))
+                    if not na(fvg.mid)
+                        line.delete(fvg.mid)
+
+                if alertOnMitigation
+                    alert((fvg.isBull ? "Bullische" : "Bärische") + " FVG mitigiert: " + syminfo.ticker + " " + timeframe.period, alert.freq_once_per_bar_close)
+
+// Performance-Schutz: älteste (bereits mitigierte) Einträge über dem Limit entfernen
+if array.size(fvgList) > maxHistory
+    for i = 0 to array.size(fvgList) - maxHistory - 1
+        old = array.shift(fvgList)
+        if not na(old.b)
+            box.delete(old.b)
+        if not na(old.mid)
+            line.delete(old.mid)
+
+// ───────────────────────────── Statistik-Tabelle ─────────────────────────────
+if showStats and barstate.islast
+    var table stats = table.new(position.top_right, 2, 4, bgcolor = color.new(color.black, 80), border_width = 1, border_color = color.new(color.gray, 50))
+    table.cell(stats, 0, 0, "FVG", text_color = color.white, bgcolor = color.new(color.black, 60))
+    table.cell(stats, 1, 0, "Bull / Bär", text_color = color.white, bgcolor = color.new(color.black, 60))
+    table.cell(stats, 0, 1, "Erkannt", text_color = color.gray)
+    table.cell(stats, 1, 1, str.tostring(bullCount) + " / " + str.tostring(bearCount), text_color = color.gray)
+    table.cell(stats, 0, 2, "Mitigiert", text_color = color.gray)
+    table.cell(stats, 1, 2, str.tostring(bullMitigated) + " / " + str.tostring(bearMitigated), text_color = color.gray)
+    table.cell(stats, 0, 3, "Aktiv", text_color = color.gray)
+    table.cell(stats, 1, 3, str.tostring(bullCount - bullMitigated) + " / " + str.tostring(bearCount - bearMitigated), text_color = color.gray)
