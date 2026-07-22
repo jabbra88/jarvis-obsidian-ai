@@ -65,6 +65,9 @@ labelSize() =>
 // ───────────────────────────── Erkennung ─────────────────────────────
 // Gap wird bestätigt, sobald Kerze 0 (aktuell) fertig gebildet ist -> klassisches,
 // nicht künstlich verzögertes FVG-Verhalten (Standard bei ICT-Indikatoren).
+// Wichtig: Es wird bewusst NUR high/low verglichen, nie open/close oder Kerzenfarbe.
+// Dadurch werden auch FVGs bei gemischten Kerzenfolgen erkannt (z.B. rot-grün-rot),
+// solange die reine Preis-Lücke zwischen bar[2] und bar[0] besteht.
 bullGap = low > high[2]
 bearGap = high < low[2]
 
